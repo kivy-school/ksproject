@@ -11,6 +11,7 @@ class KivySchoolData:
     # macos: "KivySchoolData.MacosData | None"
     android: "KivySchoolData.AndroidData | None"
     apple: "KivySchoolData.AppleData | None"
+    windows: "KivySchoolData.WindowsData | None"
     bootstrap: str
 
     def __init__(self, data: dict):
@@ -25,6 +26,9 @@ class KivySchoolData:
         )
         self.android = (
             KivySchoolData.AndroidData(data["android"]) if "android" in data else None
+        )
+        self.windows = (
+            KivySchoolData.WindowsData(data["windows"]) if "windows" in data else None
         )
         self.bootstrap = data.get("bootstrap", "kivy")
 
@@ -79,6 +83,41 @@ class KivySchoolData:
                 self.archs = data.get("archs", ["arm64", "x86_64"])
                 self.pre_build = Path(data.get("pre_build")) if "pre_build" in data else None  # type: ignore
                 self.post_build = Path(data.get("post_build")) if "post_build" in data else None  # type: ignore
+
+    class WindowsData:
+        icon: str | None
+        python_version: str | None
+        require_admin: bool
+        include_files: list[tuple[str, list[str]]]
+        pre_build: Path | None
+        post_build: Path | None
+        byte_compile_python: bool
+        include_tkinter: bool
+
+        def __init__(self, data: dict):
+            self.icon = data.get("icon")
+            self.python_version = data.get("python_version", "3.13.5")
+            self.require_admin = bool(data.get("require_admin", False))
+            self.byte_compile_python = bool(data.get("byte_compile_python", True))
+            self.include_tkinter = bool(data.get("include_tkinter", False))
+
+            raw_includes = data.get("include_files", [])
+            self.include_files = []
+            for item in raw_includes:
+                if isinstance(item, (list, tuple)) and len(item) >= 2:
+                    dest = str(item[0])
+                    if len(item) == 2 and isinstance(item[1], (list, tuple)):
+                        sources = [str(x) for x in item[1]]
+                    else:
+                        sources = [str(x) for x in item[1:]]
+                    self.include_files.append((dest, sources))
+
+            self.pre_build = (
+                Path(data.get("pre_build")) if "pre_build" in data else None
+            )
+            self.post_build = (
+                Path(data.get("post_build")) if "post_build" in data else None
+            )
 
     class AndroidData:
         package_name: str
