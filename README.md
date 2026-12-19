@@ -248,6 +248,9 @@ uv run ksproject windows build --format payload
 # Wrap the payload into a setup executable using CarbonInstaller
 uv run ksproject windows installer
 
+# Debug installer using a local CarbonInstaller checkout and clean rebuild
+uv run ksproject windows installer debug --installer-path C:\path\to\CarbonInstaller --clean
+
 # Run the compiled executable
 uv run ksproject windows run
 ```
