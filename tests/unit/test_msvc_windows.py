@@ -194,6 +194,8 @@ def test_build_installer_stages_injects_and_copies_setup_exe(
         extra_win='require_admin = true\n',
     )
     (app_dir / "LICENSE.txt").write_text("MIT\n", encoding="utf-8")
+    (app_dir / "PRIVACY.md").write_text("No tracking\n", encoding="utf-8")
+    (app_dir / "TERMS").write_text("Be nice\n", encoding="utf-8")
     fake_inst = _make_fake_carbon_installer(tmp_path)
 
     project = MsvcProject(app_dir)
@@ -262,6 +264,8 @@ def test_build_installer_stages_injects_and_copies_setup_exe(
     assert (data_dir / "My-App.exe").is_file()
     assert (data_dir / "icon.ico").is_file()
     assert (data_dir / "LICENSE.txt").is_file()
+    assert (data_dir / "PRIVACY.md").is_file()
+    assert (data_dir / "TERMS").is_file()
     assert (data_dir / "uninstall.exe").is_file()
 
     with zipfile.ZipFile(staging / "project_dist" / "windows" / "payload.zip") as zf:

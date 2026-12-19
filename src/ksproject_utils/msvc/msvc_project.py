@@ -425,22 +425,65 @@ class MsvcProject:
             if src.is_file():
                 shutil.copy2(src, data_dir / src.name)
 
-        license_rel = "LICENSE.txt"
+        meta_installer: dict = {}
         try:
             with metadata_toml.open("rb") as f:
                 meta_raw = tomllib.load(f)
             inst_raw = meta_raw.get("installer")
-            if isinstance(inst_raw, dict) and inst_raw.get("license_file"):
-                license_rel = str(inst_raw["license_file"])
+            if isinstance(inst_raw, dict):
+                meta_installer = inst_raw
         except Exception:
             pass
 
-        for base in (payload_dir, self.project_path):
-            lic_path = Path(license_rel)
-            candidate = lic_path if lic_path.is_absolute() else base / lic_path
-            if candidate.is_file():
-                shutil.copy2(candidate, data_dir / candidate.name)
-                break
+        doc_groups = (
+            (
+                str(meta_installer.get("license_file") or "LICENSE.txt"),
+                ("LICENSE.txt", "LICENSE", "LICENSE.md", "LICENSE.rst"),
+            ),
+            (
+                str(meta_installer.get("privacy_file") or ""),
+                (
+                    "PRIVACY.txt",
+                    "PRIVACY",
+                    "PRIVACY.md",
+                    "PRIVACY.rst",
+                    "PRIVACY_POLICY.txt",
+                    "PRIVACY_POLICY.md",
+                    "PRIVACY_POLICY",
+                ),
+            ),
+            (
+                str(meta_installer.get("terms_file") or ""),
+                (
+                    "TERMS.txt",
+                    "TERMS",
+                    "TERMS.md",
+                    "TERMS.rst",
+                    "TERMS_OF_SERVICE.txt",
+                    "TERMS_OF_SERVICE.md",
+                    "TERMS_OF_SERVICE",
+                    "EULA.txt",
+                    "EULA",
+                    "EULA.md",
+                ),
+            ),
+        )
+        for configured_rel, defaults in doc_groups:
+            candidates = [configured_rel, *defaults]
+            found_doc: Path | None = None
+            for base in (payload_dir, self.project_path):
+                for doc_name in dict.fromkeys(candidates):
+                    if not doc_name:
+                        continue
+                    doc_path = Path(doc_name)
+                    candidate = doc_path if doc_path.is_absolute() else base / doc_path
+                    if candidate.is_file():
+                        found_doc = candidate
+                        break
+                if found_doc is not None:
+                    break
+            if found_doc is not None:
+                shutil.copy2(found_doc, data_dir / found_doc.name)
 
         return data_dir
 
