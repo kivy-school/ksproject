@@ -324,6 +324,7 @@ def test_build_installer_venv_mode_outputs_to_release_dir(
         self: MsvcProject, fmt: str = "standalone", variant: str = "release", clean: bool = False
     ) -> Path:
         assert variant == "release"
+        assert self.windows_data.require_admin is True
         exe = self.build_dir / f"{self.app_name}.exe"
         exe.write_bytes(b"SETUP-RELEASE-EXE")
         return exe

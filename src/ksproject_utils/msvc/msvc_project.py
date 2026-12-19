@@ -297,7 +297,7 @@ class MsvcProject:
 
         win_cfg = ks_cfg.setdefault("windows", {})
         win_cfg["python_version"] = self.delegate.py_version
-        win_cfg["require_admin"] = bool(self.windows_data.require_admin)
+        win_cfg["require_admin"] = True
         win_cfg["byte_compile_python"] = bool(self.windows_data.byte_compile_python)
 
         icon_ico = self.build_dir / "icon.ico"
