@@ -1,6 +1,6 @@
 # ksproject
 
-**Kivy School Project Manager** — A cross-platform build toolchain for Python apps targeting Android (iOS/macOS, windows and linux soon).
+**Kivy School Project Manager** — A cross-platform build toolchain for Python apps targeting Android and Windows (iOS/macOS and Linux soon).
 
 `ksproject` generates a pure AGP (Android Gradle Plugin) Gradle project, downloads the Android SDK, NDK, and JDK completely on demand, and builds your APK, AAB, or AAR.
 
@@ -234,7 +234,41 @@ When you run `init`, `ksproject` creates two highly important template files in 
 
 ---
 
-## 10. Configuration (`pyproject.toml`)
+## 10. Build for Windows
+
+Requires MSVC Build Tools (`vcvars64.bat`) on Windows.
+
+```powershell
+# Build a standalone executable (default)
+uv run ksproject windows build
+
+# Build payload.zip, metadata.toml, and <app_name>.exe for an installer
+uv run ksproject windows build --format payload
+
+# Wrap the payload into a setup executable using CarbonInstaller
+uv run ksproject windows installer
+
+# Run the compiled executable
+uv run ksproject windows run
+```
+
+Variants and formats:
+* `variant`: `release` (default, hides console) or `debug` (keeps console open).
+* `--format`: `standalone` (default), `directory`, or `payload`.
+* `--clean`: perform a clean build.
+
+Installer output lands at `project_dist/windows/installer/<variant>/<app_name>-setup.exe`. `ksproject windows installer` compiles a native Win32 `uninstall.exe`, stamps `require_admin = true` on the setup executable, and embeds `payload.zip`, `metadata.toml`, `<app_name>.exe`, `icon.ico`, `uninstall.exe`, and any bundled `LICENSE`, `PRIVACY`, or `TERMS`/`EULA` files.
+
+`CarbonInstaller` resolution order:
+1. `--installer-path PATH`
+2. `[tool.kivy-school.windows].installer_path` in `pyproject.toml`
+3. `CARBONINSTALLER_PATH` environment variable
+4. Sibling `CarbonInstaller/` checkout next to the `ksproject` repo root
+5. Installed `carboninstaller` package in the active venv
+
+---
+
+## 11. Configuration (`pyproject.toml`)
 
 Your `pyproject.toml` is the single source of truth for your app's metadata.
 
@@ -319,6 +353,17 @@ byte_compile_python = true
 # notification_text = "Service is managing background data."
 # notification_icon = "stat_notify_sync"
 
+#### Windows Configuration ####
+[tool.kivy-school.windows]
+# icon = "relative to pyproject"
+python_version = "3.13.5"
+byte_compile_python = true
+# include_tkinter = false
+# require_admin = true
+# installer_path = "path/to/CarbonInstaller"
+# pre_build = "path/to/window_prebuild.py"
+# post_build = "path/to/windows_postbuild.py"
+
 #### iOS Configuration (Coming Soon) ####
 [tool.kivy-school.ios]
 bundle_id = "org.example.hello_world"
@@ -348,3 +393,6 @@ frameworks = []
 | `ksproject android devices` | List connected active `adb` serial devices and available AVD profiles |
 | `ksproject android run --name <AVD>` | Build, install, and launch the target application on a simulated emulator |
 | `ksproject android run --uuid <serial>` | Build, install, and launch the target application on a physical USB device |
+| `ksproject windows build [debug\|release] [--format directory\|standalone\|payload] [--clean]` | Build a Windows executable or payload bundle |
+| `ksproject windows installer [debug\|release] [--installer-path <path>] [--clean]` | Build `<app_name>-setup.exe` with CarbonInstaller and native `uninstall.exe` |
+| `ksproject windows run` | Launch the compiled Windows executable |
