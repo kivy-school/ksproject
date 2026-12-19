@@ -134,6 +134,7 @@ python_version = "3.13.5"
 byte_compile_python = true
 # include_tkinter = false
 # require_admin = true
+# installer_path = "path/to/CarbonInstaller"
 # pre_build = "path/to/window_prebuild.py"
 # post_build = "path/to/windows_postbuild.py"
 """

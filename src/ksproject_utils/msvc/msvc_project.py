@@ -6,18 +6,35 @@ then call `build()` or `run()`.
 
 from __future__ import annotations
 
+import importlib.metadata
+import importlib.util
 import os
+import shutil
 import subprocess
 import sys
+import tomllib
 from os import environ
 from pathlib import Path
 
+import toml
 from ksp_bootstraps.bootstrap import BootstrapProtocol
 from ksp_bootstraps.bootstraps import get_bootstrap
+from ksp_bootstraps.tools import resolve_module_name
 
 from ..pyproject_toml import KivySchoolData, PyProjectToml
 from ..tools import get_uv
 from .cpython_windows import provision_embeddable_python
+
+_INSTALLER_IGNORE_NAMES = {
+    ".git",
+    ".venv",
+    "project_dist",
+    ".kivyschool",
+    "__pycache__",
+    "tests",
+    ".pytest_cache",
+    ".mypy_cache",
+}
 
 
 class MsvcProjectError(Exception):
@@ -80,6 +97,13 @@ class MsvcProject:
     @property
     def build_dir(self) -> Path:
         return self.project_path / "project_dist" / "windows"
+
+    @property
+    def app_name(self) -> str:
+        kivy_school = self.pyproject.tool.kivy_school
+        if kivy_school is not None and getattr(kivy_school, "app_name", None):
+            return str(kivy_school.app_name)
+        return self.pyproject.project.name
 
     def platform_pre_build_script(self) -> None:
         script = self.windows_data.pre_build
@@ -171,10 +195,7 @@ class MsvcProject:
                 f"Cannot find host Python headers at {python_include}. Ensure Python was installed with 'Download debugging symbols' and 'Download debug binaries' checked."
             )
 
-        app_name = self.pyproject.project.name
-        if getattr(self.pyproject.tool.kivy_school, "app_name", None):
-            app_name = self.pyproject.tool.kivy_school.app_name
-
+        app_name = self.app_name
         output_exe = f"{app_name}.exe"
 
         require_admin = getattr(self.windows_data, "require_admin", False)
@@ -231,13 +252,236 @@ class MsvcProject:
         self.generate(fmt, variant)
         return self.msvc_assemble(fmt, variant, clean=clean)
 
+    def _resolve_installer_dir(self, installer_path: Path | None = None) -> Path | None:
+        """Locate a local CarbonInstaller directory, or return None to install from PyPI."""
+        candidates: list[Path] = []
+        if installer_path is not None:
+            resolved = Path(installer_path).expanduser().resolve()
+            if not (
+                (resolved / "pyproject.toml").is_file()
+                and (resolved / "src" / "carboninstaller").is_dir()
+            ):
+                raise MsvcProjectError(
+                    f"Invalid CarbonInstaller path: {resolved} "
+                    "(expected pyproject.toml and src/carboninstaller/)."
+                )
+            return resolved
+        if self.windows_data.installer_path is not None:
+            cfg_path = self.windows_data.installer_path
+            if not cfg_path.is_absolute():
+                cfg_path = self.project_path / cfg_path
+            candidates.append(cfg_path)
+        env_path = os.environ.get("CARBONINSTALLER_PATH")
+        if env_path:
+            candidates.append(Path(env_path))
+
+        # Sibling checkout next to the ksproject repository root (e.g. kivyschool/CarbonInstaller).
+        repo_parents = Path(__file__).resolve().parents
+        if len(repo_parents) > 4:
+            candidates.append(repo_parents[4] / "CarbonInstaller")
+
+        for candidate in candidates:
+            resolved = candidate.expanduser().resolve()
+            if (resolved / "pyproject.toml").is_file() and (
+                resolved / "src" / "carboninstaller"
+            ).is_dir():
+                return resolved
+
+        return None
+
+    def _stamp_installer_pyproject(self, pyproject_path: Path, data: dict) -> None:
+        """Apply user app metadata onto the staged CarbonInstaller pyproject.toml."""
+        ks_cfg = data.setdefault("tool", {}).setdefault("kivy-school", {})
+        ks_cfg["app_name"] = f"{self.app_name}-setup"
+        ks_cfg.setdefault("bootstrap", "kivy")
+
+        win_cfg = ks_cfg.setdefault("windows", {})
+        win_cfg["python_version"] = self.delegate.py_version
+        win_cfg["require_admin"] = bool(self.windows_data.require_admin)
+        win_cfg["byte_compile_python"] = bool(self.windows_data.byte_compile_python)
+
+        icon_ico = self.build_dir / "icon.ico"
+        if icon_ico.is_file():
+            win_cfg["icon"] = str(icon_ico.resolve())
+
+        with pyproject_path.open("w", encoding="utf-8") as f:
+            toml.dump(data, f)
+
+    def _stage_installed_installer_project(self, clean: bool = False) -> Path:
+        """Copy the venv-installed carboninstaller package into project_dist/windows/installer_build."""
+        spec = importlib.util.find_spec("carboninstaller")
+        if spec is None or not spec.submodule_search_locations:
+            raise MsvcProjectError(
+                "carboninstaller is not installed in the current environment. "
+                "Install it in the venv (e.g. 'uv pip install carboninstaller') "
+                "or pass --installer-path."
+            )
+
+        pkg_src = Path(next(iter(spec.submodule_search_locations))).resolve()
+        staging_dir = self.build_dir / "installer_build"
+        if clean and staging_dir.exists():
+            shutil.rmtree(staging_dir)
+        staging_dir.mkdir(parents=True, exist_ok=True)
+
+        pkg_dest = staging_dir / "src" / "carboninstaller"
+        if pkg_dest.exists():
+            shutil.rmtree(pkg_dest)
+        pkg_dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(
+            pkg_src,
+            pkg_dest,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"),
+        )
+
+        version = "0.1.0"
+        deps: list[str] = []
+        try:
+            dist = importlib.metadata.distribution("carboninstaller")
+            version = dist.version
+            for req in dist.requires or []:
+                marker = req.split(";", 1)[1] if ";" in req else ""
+                if "extra" in marker and "==" in marker:
+                    continue
+                deps.append(req)
+        except importlib.metadata.PackageNotFoundError:
+            pass
+
+        pyproject_path = staging_dir / "pyproject.toml"
+        data = {
+            "project": {
+                "name": "carboninstaller",
+                "version": version,
+                "requires-python": ">=3.13",
+                "dependencies": deps,
+            },
+            "build-system": {
+                "requires": ["uv_build>=0.11.14,<0.12.0"],
+                "build-backend": "uv_build",
+            },
+        }
+        self._stamp_installer_pyproject(pyproject_path, data)
+        return staging_dir
+
+    def _stage_installer_project(
+        self, installer_src: Path, clean: bool = False
+    ) -> Path:
+        """Copy CarbonInstaller into project_dist/windows/installer_build and stamp app metadata."""
+        staging_dir = self.build_dir / "installer_build"
+        if clean and staging_dir.exists():
+            shutil.rmtree(staging_dir)
+        staging_dir.mkdir(parents=True, exist_ok=True)
+
+        for entry in installer_src.iterdir():
+            if entry.name in _INSTALLER_IGNORE_NAMES:
+                continue
+            dest = staging_dir / entry.name
+            if dest.exists():
+                if dest.is_dir():
+                    shutil.rmtree(dest)
+                else:
+                    dest.unlink()
+            if entry.is_dir():
+                shutil.copytree(
+                    entry,
+                    dest,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"),
+                )
+            else:
+                shutil.copy2(entry, dest)
+
+        pyproject_path = staging_dir / "pyproject.toml"
+        data = toml.load(pyproject_path)
+        self._stamp_installer_pyproject(pyproject_path, data)
+        return staging_dir
+
+    def _inject_installer_payload(
+        self, installer_project: "MsvcProject", payload_dir: Path
+    ) -> Path:
+        """Copy payload.zip, metadata.toml, and companion assets into the staged CarbonInstaller env."""
+        pkg_name = resolve_module_name(installer_project.pyproject.project.name)
+        data_dir = (
+            installer_project.build_dir
+            / "windows_env"
+            / "Lib"
+            / "site-packages"
+            / pkg_name
+            / "data"
+        )
+        if data_dir.exists():
+            shutil.rmtree(data_dir)
+        data_dir.mkdir(parents=True, exist_ok=True)
+
+        payload_zip = payload_dir / "payload.zip"
+        metadata_toml = payload_dir / "metadata.toml"
+        shutil.copy2(payload_zip, data_dir / "payload.zip")
+        shutil.copy2(metadata_toml, data_dir / "metadata.toml")
+
+        for optional_name in (f"{self.app_name}.exe", "icon.ico"):
+            src = payload_dir / optional_name
+            if src.is_file():
+                shutil.copy2(src, data_dir / src.name)
+
+        license_rel = "LICENSE.txt"
+        try:
+            with metadata_toml.open("rb") as f:
+                meta_raw = tomllib.load(f)
+            inst_raw = meta_raw.get("installer")
+            if isinstance(inst_raw, dict) and inst_raw.get("license_file"):
+                license_rel = str(inst_raw["license_file"])
+        except Exception:
+            pass
+
+        for base in (payload_dir, self.project_path):
+            lic_path = Path(license_rel)
+            candidate = lic_path if lic_path.is_absolute() else base / lic_path
+            if candidate.is_file():
+                shutil.copy2(candidate, data_dir / candidate.name)
+                break
+
+        return data_dir
+
+    def build_installer(
+        self,
+        variant: str = "release",
+        installer_path: Path | None = None,
+        clean: bool = False,
+    ) -> Path:
+        """Package payload.zip and metadata.toml into project_dist/windows/installer/<variant>/<app_name>-setup.exe."""
+        payload_zip = self.build_dir / "payload.zip"
+        metadata_toml = self.build_dir / "metadata.toml"
+        if not payload_zip.is_file() or not metadata_toml.is_file():
+            raise MsvcProjectError(
+                "Missing payload.zip or metadata.toml in project_dist/windows. "
+                "Run 'ksproject windows build --format payload' first."
+            )
+
+        installer_src = self._resolve_installer_dir(installer_path)
+        if installer_src is not None:
+            print(f"[ksproject] Staging CarbonInstaller from {installer_src}...")
+            staging_dir = self._stage_installer_project(installer_src, clean=clean)
+        else:
+            print("[ksproject] Staging installed carboninstaller from venv...")
+            staging_dir = self._stage_installed_installer_project(clean=clean)
+
+        installer_project = MsvcProject(staging_dir)
+        installer_project.platform_pre_build_script()
+        installer_project.install_to_embedded_env()
+
+        self._inject_installer_payload(installer_project, self.build_dir)
+        installer_project.generate(fmt="standalone", variant=variant)
+        built_exe = installer_project.msvc_assemble(
+            fmt="standalone", variant=variant, clean=clean
+        )
+
+        output_dir = self.build_dir / "installer" / variant
+        output_dir.mkdir(parents=True, exist_ok=True)
+        output_exe = output_dir / built_exe.name
+        shutil.copy2(built_exe, output_exe)
+        return output_exe
+
     def run(self) -> None:
         """Executes the newly compiled Windows binary."""
-        app_name = self.pyproject.project.name
-        if getattr(self.pyproject.tool.kivy_school, "app_name", None):
-            app_name = self.pyproject.tool.kivy_school.app_name
-
-        exe_path = self.build_dir / f"{app_name}.exe"
+        exe_path = self.build_dir / f"{self.app_name}.exe"
         if not exe_path.exists():
             raise MsvcProjectError("No executable found. Run build first.")
 

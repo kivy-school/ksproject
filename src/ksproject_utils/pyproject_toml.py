@@ -93,6 +93,7 @@ class KivySchoolData:
         post_build: Path | None
         byte_compile_python: bool
         include_tkinter: bool
+        installer_path: Path | None
 
         def __init__(self, data: dict):
             self.icon = data.get("icon")
@@ -100,6 +101,9 @@ class KivySchoolData:
             self.require_admin = bool(data.get("require_admin", False))
             self.byte_compile_python = bool(data.get("byte_compile_python", True))
             self.include_tkinter = bool(data.get("include_tkinter", False))
+            self.installer_path = (
+                Path(data["installer_path"]) if data.get("installer_path") else None
+            )
 
             raw_includes = data.get("include_files", [])
             self.include_files = []
