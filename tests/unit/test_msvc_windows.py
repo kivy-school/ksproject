@@ -228,6 +228,16 @@ def test_build_installer_stages_injects_and_copies_setup_exe(
         exe.write_bytes(b"SETUP-EXE")
         return exe
 
+    def fake_uninstaller(
+        self: MsvcProject, icon_path: Path | None = None, require_admin: bool = True
+    ) -> Path:
+        assert icon_path == project.build_dir / "icon.ico"
+        assert require_admin is True
+        exe = self.build_dir / "uninstall.exe"
+        exe.write_bytes(b"UNINST-EXE")
+        return exe
+
+    monkeypatch.setattr(MsvcProject, "assemble_uninstaller", fake_uninstaller)
     monkeypatch.setattr(MsvcProject, "install_to_embedded_env", fake_install_env)
     monkeypatch.setattr(MsvcProject, "msvc_assemble", fake_assemble)
 
@@ -252,6 +262,7 @@ def test_build_installer_stages_injects_and_copies_setup_exe(
     assert (data_dir / "My-App.exe").is_file()
     assert (data_dir / "icon.ico").is_file()
     assert (data_dir / "LICENSE.txt").is_file()
+    assert (data_dir / "uninstall.exe").is_file()
 
     with zipfile.ZipFile(staging / "project_dist" / "windows" / "payload.zip") as zf:
         names = set(zf.namelist())
@@ -260,6 +271,7 @@ def test_build_installer_stages_injects_and_copies_setup_exe(
     assert "Lib/site-packages/carboninstaller/data/My-App.exe" in names
     assert "Lib/site-packages/carboninstaller/data/LICENSE.txt" in names
     assert "Lib/site-packages/carboninstaller/data/icon.ico" in names
+    assert "Lib/site-packages/carboninstaller/data/uninstall.exe" in names
 
     # Confirm the original CarbonInstaller checkout was not modified
     assert not (fake_inst / "src" / "carboninstaller" / "data").exists()
@@ -329,6 +341,14 @@ def test_build_installer_venv_mode_outputs_to_release_dir(
         exe.write_bytes(b"SETUP-RELEASE-EXE")
         return exe
 
+    def fake_uninstaller(
+        self: MsvcProject, icon_path: Path | None = None, require_admin: bool = True
+    ) -> Path:
+        exe = self.build_dir / "uninstall.exe"
+        exe.write_bytes(b"UNINST-EXE")
+        return exe
+
+    monkeypatch.setattr(MsvcProject, "assemble_uninstaller", fake_uninstaller)
     monkeypatch.setattr(MsvcProject, "install_to_embedded_env", fake_install_env)
     monkeypatch.setattr(MsvcProject, "msvc_assemble", fake_assemble)
 

@@ -152,15 +152,8 @@ class MsvcProject:
         """Write MSVC files, modify the python env, and optionally zip payload."""
         self.bootstrap.generate(platform="windows", fmt=fmt, variant=variant)
 
-    def msvc_assemble(
-        self, fmt: str = "standalone", variant: str = "release", clean: bool = False
-    ) -> Path:
-        """Locates the local Visual Studio compiler, grabs host Python headers, and links the executable."""
-        import sysconfig
-        import time
-
-        start_time = time.time()
-
+    def _find_msvc_vcvars(self) -> Path:
+        """Locate vcvars64.bat via vswhere.exe."""
         vswhere = (
             Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)"))
             / "Microsoft Visual Studio/Installer/vswhere.exe"
@@ -183,6 +176,17 @@ class MsvcProject:
             raise MsvcProjectError(
                 f"vcvars64.bat not found at {vcvars}. Ensure C++ workloads are installed."
             )
+        return vcvars
+
+    def msvc_assemble(
+        self, fmt: str = "standalone", variant: str = "release", clean: bool = False
+    ) -> Path:
+        """Locates the local Visual Studio compiler, grabs host Python headers, and links the executable."""
+        import sysconfig
+        import time
+
+        start_time = time.time()
+        vcvars = self._find_msvc_vcvars()
 
         python_include = Path(sysconfig.get_path("include"))
         python_base = Path(
@@ -416,7 +420,7 @@ class MsvcProject:
         shutil.copy2(payload_zip, data_dir / "payload.zip")
         shutil.copy2(metadata_toml, data_dir / "metadata.toml")
 
-        for optional_name in (f"{self.app_name}.exe", "icon.ico"):
+        for optional_name in (f"{self.app_name}.exe", "icon.ico", "uninstall.exe"):
             src = payload_dir / optional_name
             if src.is_file():
                 shutil.copy2(src, data_dir / src.name)
@@ -440,6 +444,52 @@ class MsvcProject:
 
         return data_dir
 
+    def assemble_uninstaller(
+        self, icon_path: Path | None = None, require_admin: bool = True
+    ) -> Path:
+        """Compile a standalone Win32 uninstall.exe into project_dist/windows/uninstall.exe."""
+        from ksp_bootstraps.bootstraps.kivy.msvc_build_files import MsvcBuildFiles
+
+        vcvars = self._find_msvc_vcvars()
+        uninst_dir = self.build_dir / "uninstaller_build"
+        if uninst_dir.exists():
+            shutil.rmtree(uninst_dir)
+        uninst_dir.mkdir(parents=True, exist_ok=True)
+
+        MsvcBuildFiles.write_uninstall_c(uninst_dir, self.app_name)
+        MsvcBuildFiles.write_resources_rc(
+            uninst_dir,
+            payload_path=None,
+            icon_path=icon_path,
+            require_admin=require_admin,
+        )
+
+        manifest_flag = (
+            "/MANIFESTUAC:\"level='requireAdministrator' uiAccess='false'\""
+            if require_admin
+            else ""
+        )
+        cmd = (
+            f'call "{vcvars}" && cd /d "{uninst_dir}" && rc.exe resources.rc '
+            f'&& cl.exe /O2 /W3 uninstall.c resources.res /link user32.lib advapi32.lib '
+            f'shell32.lib /SUBSYSTEM:WINDOWS {manifest_flag} /OUT:"uninstall.exe"'
+        )
+        print(f"\n[ksproject] Building uninstall.exe: {cmd}\n")
+        use_shell = sys.platform == "win32"
+        compile_result = subprocess.run(cmd, shell=use_shell, env=os.environ.copy())
+        if compile_result.returncode != 0:
+            raise MsvcProjectError(
+                f"Uninstaller compilation failed with code {compile_result.returncode}"
+            )
+
+        built = uninst_dir / "uninstall.exe"
+        if not built.is_file():
+            raise MsvcProjectError(f"Expected uninstaller not found at {built}")
+
+        output = self.build_dir / "uninstall.exe"
+        shutil.copy2(built, output)
+        return output
+
     def build_installer(
         self,
         variant: str = "release",
@@ -462,6 +512,12 @@ class MsvcProject:
         else:
             print("[ksproject] Staging installed carboninstaller from venv...")
             staging_dir = self._stage_installed_installer_project(clean=clean)
+
+        icon_ico = self.build_dir / "icon.ico"
+        self.assemble_uninstaller(
+            icon_path=icon_ico if icon_ico.is_file() else None,
+            require_admin=True,
+        )
 
         installer_project = MsvcProject(staging_dir)
         installer_project.platform_pre_build_script()
