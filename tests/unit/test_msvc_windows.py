@@ -226,6 +226,35 @@ def test_build_installer_stages_injects_and_copies_setup_exe(
         assert self.pyproject.project.name == "carboninstaller"
         assert self.app_name == "My-App-setup"
         assert self.windows_data.require_admin is True
+
+        staging = project.build_dir / "installer_build"
+        assert not (staging / ".venv").exists()
+        data_dir = (
+            self.build_dir
+            / "windows_env"
+            / "Lib"
+            / "site-packages"
+            / "carboninstaller"
+            / "data"
+        )
+        assert (data_dir / "payload.zip").is_file()
+        assert (data_dir / "metadata.toml").is_file()
+        assert (data_dir / "My-App.exe").is_file()
+        assert (data_dir / "icon.ico").is_file()
+        assert (data_dir / "LICENSE.txt").is_file()
+        assert (data_dir / "PRIVACY.md").is_file()
+        assert (data_dir / "TERMS").is_file()
+        assert (data_dir / "uninstall.exe").is_file()
+
+        with zipfile.ZipFile(self.build_dir / "payload.zip") as zf:
+            names = set(zf.namelist())
+        assert "Lib/site-packages/carboninstaller/data/payload.zip" in names
+        assert "Lib/site-packages/carboninstaller/data/metadata.toml" in names
+        assert "Lib/site-packages/carboninstaller/data/My-App.exe" in names
+        assert "Lib/site-packages/carboninstaller/data/LICENSE.txt" in names
+        assert "Lib/site-packages/carboninstaller/data/icon.ico" in names
+        assert "Lib/site-packages/carboninstaller/data/uninstall.exe" in names
+
         exe = self.build_dir / f"{self.app_name}.exe"
         exe.write_bytes(b"SETUP-EXE")
         return exe
@@ -246,36 +275,7 @@ def test_build_installer_stages_injects_and_copies_setup_exe(
     output = project.build_installer(variant="debug", installer_path=fake_inst)
     assert output == project.build_dir / "installer" / "debug" / "My-App-setup.exe"
     assert output.read_bytes() == b"SETUP-EXE"
-
-    staging = project.build_dir / "installer_build"
-    assert not (staging / ".venv").exists()
-    data_dir = (
-        staging
-        / "project_dist"
-        / "windows"
-        / "windows_env"
-        / "Lib"
-        / "site-packages"
-        / "carboninstaller"
-        / "data"
-    )
-    assert (data_dir / "payload.zip").is_file()
-    assert (data_dir / "metadata.toml").is_file()
-    assert (data_dir / "My-App.exe").is_file()
-    assert (data_dir / "icon.ico").is_file()
-    assert (data_dir / "LICENSE.txt").is_file()
-    assert (data_dir / "PRIVACY.md").is_file()
-    assert (data_dir / "TERMS").is_file()
-    assert (data_dir / "uninstall.exe").is_file()
-
-    with zipfile.ZipFile(staging / "project_dist" / "windows" / "payload.zip") as zf:
-        names = set(zf.namelist())
-    assert "Lib/site-packages/carboninstaller/data/payload.zip" in names
-    assert "Lib/site-packages/carboninstaller/data/metadata.toml" in names
-    assert "Lib/site-packages/carboninstaller/data/My-App.exe" in names
-    assert "Lib/site-packages/carboninstaller/data/LICENSE.txt" in names
-    assert "Lib/site-packages/carboninstaller/data/icon.ico" in names
-    assert "Lib/site-packages/carboninstaller/data/uninstall.exe" in names
+    assert not (project.build_dir / "installer_build").exists()
 
     # Confirm the original CarbonInstaller checkout was not modified
     assert not (fake_inst / "src" / "carboninstaller" / "data").exists()
@@ -341,6 +341,12 @@ def test_build_installer_venv_mode_outputs_to_release_dir(
     ) -> Path:
         assert variant == "release"
         assert self.windows_data.require_admin is True
+        staging = project.build_dir / "installer_build"
+        assert (staging / "src" / "carboninstaller" / "app.py").is_file()
+        staged_toml = (staging / "pyproject.toml").read_text(encoding="utf-8")
+        assert 'kivy==2.3.2' in staged_toml
+        assert 'carbonkivy' in staged_toml
+        assert "pytest" not in staged_toml
         exe = self.build_dir / f"{self.app_name}.exe"
         exe.write_bytes(b"SETUP-RELEASE-EXE")
         return exe
@@ -359,13 +365,7 @@ def test_build_installer_venv_mode_outputs_to_release_dir(
     output = project.build_installer()
     assert output == project.build_dir / "installer" / "release" / "MyApp-setup.exe"
     assert output.read_bytes() == b"SETUP-RELEASE-EXE"
-
-    staging = project.build_dir / "installer_build"
-    assert (staging / "src" / "carboninstaller" / "app.py").is_file()
-    staged_toml = (staging / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'kivy==2.3.2' in staged_toml
-    assert 'carbonkivy' in staged_toml
-    assert "pytest" not in staged_toml
+    assert not (project.build_dir / "installer_build").exists()
 
 
 def test_build_installer_raises_when_carboninstaller_missing(

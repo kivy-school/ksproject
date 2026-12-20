@@ -531,6 +531,7 @@ class MsvcProject:
 
         output = self.build_dir / "uninstall.exe"
         shutil.copy2(built, output)
+        shutil.rmtree(uninst_dir, ignore_errors=True)
         return output
 
     def build_installer(
@@ -576,6 +577,7 @@ class MsvcProject:
         output_dir.mkdir(parents=True, exist_ok=True)
         output_exe = output_dir / built_exe.name
         shutil.copy2(built_exe, output_exe)
+        shutil.rmtree(staging_dir, ignore_errors=True)
         return output_exe
 
     def run(self) -> None:
