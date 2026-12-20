@@ -85,13 +85,14 @@ def fake_kivyschool(tmp_path: Path) -> Path:
     (root / "Python.xcframework").mkdir(parents=True)
     return root
 
-
 @pytest.fixture
 def minimal_app(tmp_path: Path) -> Path:
     """A real ksproject project created exactly as per the README:
       uv init --package minimal-app --python 3.13
       uv add kivy
       ksproject init
+      uv add --dev git+https://github.com/kivy-school/ksp-bootstraps@master
+      uv lock --upgrade
     """
     import subprocess
 
@@ -112,6 +113,16 @@ def minimal_app(tmp_path: Path) -> Path:
 
     subprocess.run(
         [ksproject, "init"],
+        cwd=app_dir, check=True, capture_output=True, text=True,
+    )
+
+    subprocess.run(
+        ["uv", "add", "--dev", "git+https://github.com/kivy-school/ksp-bootstraps@master"],
+        cwd=app_dir, check=True, capture_output=True, text=True,
+    )
+
+    subprocess.run(
+        ["uv", "lock", "--upgrade"],
         cwd=app_dir, check=True, capture_output=True, text=True,
     )
 

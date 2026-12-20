@@ -1,0 +1,395 @@
+"""Unit tests for Windows / MSVC integration via ksp-bootstraps."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from ksp_bootstraps.bootstrap import MsvcProjectDelegate as MsvcDelegateProtocol
+from ksproject import KSProjectCLI
+from ksproject_utils.msvc.msvc_project import MsvcProject, MsvcProjectError
+from ksproject_utils.pyproject_init import PyProjectInitKeys
+from ksproject_utils.pyproject_toml import KivySchoolData, PyProjectToml
+
+_KSP_BOOTSTRAPS_DEV = (
+    "[dependency-groups]\n"
+    'dev = ["ksp-bootstraps @ git+https://github.com/kivy-school/ksp-bootstraps@master"]\n\n'
+)
+
+
+def _write_windows_project(root: Path, name: str = "demo-win", extra_win: str = "") -> Path:
+    keys = PyProjectInitKeys(name)
+    header = (
+        "[project]\n"
+        f'name = "{keys.module_name}"\n'
+        'version = "0.2.0"\n'
+        'description = "Win test"\n'
+        'authors = [{ name = "Dev" }]\n'
+        'requires-python = ">=3.13"\n'
+        "dependencies = []\n\n"
+        + _KSP_BOOTSTRAPS_DEV
+    )
+    pyproject = root / "pyproject.toml"
+    pyproject.write_text(header + keys.output() + extra_win, encoding="utf-8")
+    return pyproject
+
+
+def test_windows_init_keys_roundtrip(tmp_path: Path) -> None:
+    pyproject = _write_windows_project(tmp_path)
+    pp = PyProjectToml(str(pyproject))
+    ks = pp.tool.kivy_school
+    assert ks is not None
+    assert ks.windows is not None
+    assert ks.windows.python_version == "3.13.5"
+    assert ks.windows.byte_compile_python is True
+    assert ks.windows.require_admin is False
+    assert ks.windows.include_tkinter is False
+
+
+def test_windows_data_include_files_parsing() -> None:
+    w = KivySchoolData.WindowsData(
+        {
+            "icon": "assets/app.ico",
+            "python_version": "3.13.8",
+            "require_admin": True,
+            "byte_compile_python": False,
+            "include_tkinter": True,
+            "include_files": [
+                ["data", "a.txt", "b.txt"],
+                ["cfg", ["c.toml", "d.toml"]],
+            ],
+            "pre_build": "scripts/pre.py",
+            "post_build": "scripts/post.py",
+        }
+    )
+    assert w.icon == "assets/app.ico"
+    assert w.python_version == "3.13.8"
+    assert w.require_admin is True
+    assert w.byte_compile_python is False
+    assert w.include_tkinter is True
+    assert w.include_files == [
+        ("data", ["a.txt", "b.txt"]),
+        ("cfg", ["c.toml", "d.toml"]),
+    ]
+    assert w.pre_build == Path("scripts/pre.py")
+    assert w.post_build == Path("scripts/post.py")
+
+
+def test_msvc_project_missing_pyproject(tmp_path: Path) -> None:
+    with pytest.raises(MsvcProjectError, match="No pyproject.toml"):
+        MsvcProject(tmp_path)
+
+
+def test_msvc_project_missing_windows_section(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\n\n[tool.kivy-school]\napp_name = "demo"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(MsvcProjectError, match=r"\[tool\.kivy-school\.windows\]"):
+        MsvcProject(tmp_path)
+
+
+def test_msvc_project_delegate_and_generate(tmp_path: Path) -> None:
+    _write_windows_project(tmp_path)
+    project = MsvcProject(tmp_path)
+    assert isinstance(project.delegate, MsvcDelegateProtocol)
+    assert project.delegate.py_version == "3.13.5"
+
+    env_dir = project.build_dir / "windows_env"
+    pkg_dir = env_dir / "Lib" / "site-packages" / "demo_win"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    (pkg_dir / "__main__.py").write_text("print('ok')\n", encoding="utf-8")
+
+    project.generate(fmt="standalone", variant="debug")
+    assert (project.build_dir / "main.c").is_file()
+    assert (project.build_dir / "resources.rc").is_file()
+    assert (project.build_dir / "payload.zip").is_file()
+
+
+def test_cli_parses_windows_commands() -> None:
+    cli = KSProjectCLI()
+    args = cli.parser.parse_args(["windows", "build"])
+    assert args.subsystem == "windows"
+    assert args.command == "build"
+    assert args.variant == "release"
+    assert args.format == "standalone"
+    assert args.clean is False
+
+    args = cli.parser.parse_args(
+        ["windows", "build", "debug", "--format", "payload", "--clean"]
+    )
+    assert args.variant == "debug"
+    assert args.format == "payload"
+    assert args.clean is True
+
+    args = cli.parser.parse_args(["windows", "installer"])
+    assert args.command == "installer"
+    assert args.variant == "release"
+    assert args.installer_path is None
+    assert args.clean is False
+
+    args = cli.parser.parse_args(
+        [
+            "windows",
+            "installer",
+            "debug",
+            "--installer-path",
+            "C:/tools/CarbonInstaller",
+            "--clean",
+        ]
+    )
+    assert args.variant == "debug"
+    assert args.installer_path == Path("C:/tools/CarbonInstaller")
+    assert args.clean is True
+
+    args = cli.parser.parse_args(["windows", "run"])
+    assert args.subsystem == "windows"
+    assert args.command == "run"
+
+
+def _make_fake_carbon_installer(root: Path) -> Path:
+    inst = root / "CarbonInstaller"
+    pkg = inst / "src" / "carboninstaller"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "__main__.py").write_text("", encoding="utf-8")
+    (inst / ".venv").mkdir()
+    (inst / "pyproject.toml").write_text(
+        '[project]\nname = "carboninstaller"\nversion = "0.1.0"\n\n'
+        + _KSP_BOOTSTRAPS_DEV
+        + '[tool.kivy-school]\napp_name = "CarbonInstaller"\nbootstrap = "kivy"\n\n'
+        '[tool.kivy-school.windows]\npython_version = "3.13.5"\n',
+        encoding="utf-8",
+    )
+    return inst
+
+
+def test_build_installer_requires_payload(tmp_path: Path) -> None:
+    _write_windows_project(tmp_path)
+    project = MsvcProject(tmp_path)
+    with pytest.raises(MsvcProjectError, match="build --format payload"):
+        project.build_installer()
+
+
+def test_resolve_installer_dir_env_and_explicit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    _write_windows_project(app_dir)
+    fake_inst = _make_fake_carbon_installer(tmp_path)
+
+    project = MsvcProject(app_dir)
+    assert project._resolve_installer_dir(fake_inst) == fake_inst.resolve()
+
+    monkeypatch.setenv("CARBONINSTALLER_PATH", str(fake_inst))
+    assert project._resolve_installer_dir() == fake_inst.resolve()
+
+
+def test_build_installer_stages_injects_and_copies_setup_exe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import zipfile
+
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    _write_windows_project(
+        app_dir,
+        name="My-App",
+        extra_win='require_admin = true\n',
+    )
+    (app_dir / "LICENSE.txt").write_text("MIT\n", encoding="utf-8")
+    (app_dir / "PRIVACY.md").write_text("No tracking\n", encoding="utf-8")
+    (app_dir / "TERMS").write_text("Be nice\n", encoding="utf-8")
+    fake_inst = _make_fake_carbon_installer(tmp_path)
+
+    project = MsvcProject(app_dir)
+    project.build_dir.mkdir(parents=True)
+    with zipfile.ZipFile(project.build_dir / "payload.zip", "w") as zf:
+        zf.writestr("Lib/site-packages/my_app/__main__.py", "print('hi')\n")
+    (project.build_dir / "metadata.toml").write_text(
+        '[app]\nname = "My-App"\nversion = "0.2.0"\nentrypoint = "my_app"\n\n'
+        '[installer]\ninstall_dir = "%PROGRAMFILES%\\\\my_app"\nextract_dir = "env"\nlicense_file = "LICENSE.txt"\n',
+        encoding="utf-8",
+    )
+    (project.build_dir / "My-App.exe").write_bytes(b"APP-EXE")
+    (project.build_dir / "icon.ico").write_bytes(b"ICON")
+
+    def fake_install_env(self: MsvcProject) -> Path:
+        env_dir = self.build_dir / "windows_env"
+        pkg_dir = env_dir / "Lib" / "site-packages" / "carboninstaller"
+        pkg_dir.mkdir(parents=True, exist_ok=True)
+        (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+        (pkg_dir / "__main__.py").write_text("", encoding="utf-8")
+        return env_dir
+
+    def fake_assemble(
+        self: MsvcProject, fmt: str = "standalone", variant: str = "release", clean: bool = False
+    ) -> Path:
+        assert fmt == "standalone"
+        assert variant == "debug"
+        assert self.pyproject.project.name == "carboninstaller"
+        assert self.app_name == "My-App-setup"
+        assert self.windows_data.require_admin is True
+
+        staging = project.build_dir / "installer_build"
+        assert not (staging / ".venv").exists()
+        data_dir = (
+            self.build_dir
+            / "windows_env"
+            / "Lib"
+            / "site-packages"
+            / "carboninstaller"
+            / "data"
+        )
+        assert (data_dir / "payload.zip").is_file()
+        assert (data_dir / "metadata.toml").is_file()
+        assert (data_dir / "My-App.exe").is_file()
+        assert (data_dir / "icon.ico").is_file()
+        assert (data_dir / "LICENSE.txt").is_file()
+        assert (data_dir / "PRIVACY.md").is_file()
+        assert (data_dir / "TERMS").is_file()
+        assert (data_dir / "uninstall.exe").is_file()
+
+        with zipfile.ZipFile(self.build_dir / "payload.zip") as zf:
+            names = set(zf.namelist())
+        assert "Lib/site-packages/carboninstaller/data/payload.zip" in names
+        assert "Lib/site-packages/carboninstaller/data/metadata.toml" in names
+        assert "Lib/site-packages/carboninstaller/data/My-App.exe" in names
+        assert "Lib/site-packages/carboninstaller/data/LICENSE.txt" in names
+        assert "Lib/site-packages/carboninstaller/data/icon.ico" in names
+        assert "Lib/site-packages/carboninstaller/data/uninstall.exe" in names
+
+        exe = self.build_dir / f"{self.app_name}.exe"
+        exe.write_bytes(b"SETUP-EXE")
+        return exe
+
+    def fake_uninstaller(
+        self: MsvcProject, icon_path: Path | None = None, require_admin: bool = True
+    ) -> Path:
+        assert icon_path == project.build_dir / "icon.ico"
+        assert require_admin is True
+        exe = self.build_dir / "uninstall.exe"
+        exe.write_bytes(b"UNINST-EXE")
+        return exe
+
+    monkeypatch.setattr(MsvcProject, "assemble_uninstaller", fake_uninstaller)
+    monkeypatch.setattr(MsvcProject, "install_to_embedded_env", fake_install_env)
+    monkeypatch.setattr(MsvcProject, "msvc_assemble", fake_assemble)
+
+    output = project.build_installer(variant="debug", installer_path=fake_inst)
+    assert output == project.build_dir / "installer" / "debug" / "My-App-setup.exe"
+    assert output.read_bytes() == b"SETUP-EXE"
+    assert not (project.build_dir / "installer_build").exists()
+
+    # Confirm the original CarbonInstaller checkout was not modified
+    assert not (fake_inst / "src" / "carboninstaller" / "data").exists()
+    assert 'app_name = "CarbonInstaller"' in (fake_inst / "pyproject.toml").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_build_installer_venv_mode_outputs_to_release_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.metadata
+    import importlib.util
+    import zipfile
+    from types import SimpleNamespace
+
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    _write_windows_project(app_dir, name="MyApp")
+
+    fake_pkg = tmp_path / "site_packages" / "carboninstaller"
+    fake_pkg.mkdir(parents=True)
+    (fake_pkg / "__init__.py").write_text("", encoding="utf-8")
+    (fake_pkg / "app.py").write_text("# installer\n", encoding="utf-8")
+
+    project = MsvcProject(app_dir)
+    project.build_dir.mkdir(parents=True)
+    with zipfile.ZipFile(project.build_dir / "payload.zip", "w") as zf:
+        zf.writestr("Lib/site-packages/myapp/__main__.py", "print('hi')\n")
+    (project.build_dir / "metadata.toml").write_text(
+        '[app]\nname = "MyApp"\nversion = "1.0.0"\nentrypoint = "myapp"\n\n'
+        '[installer]\ninstall_dir = "%LOCALAPPDATA%\\\\Programs\\\\myapp"\nextract_dir = "env"\n',
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(MsvcProject, "_resolve_installer_dir", lambda self, _p=None: None)
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name: SimpleNamespace(submodule_search_locations=[str(fake_pkg)])
+        if name == "carboninstaller"
+        else None,
+    )
+    monkeypatch.setattr(
+        importlib.metadata,
+        "distribution",
+        lambda name: SimpleNamespace(
+            version="0.1.0",
+            requires=["kivy==2.3.2", "carbonkivy", "pytest; extra == 'dev'"],
+        ),
+    )
+
+    def fake_install_env(self: MsvcProject) -> Path:
+        env_dir = self.build_dir / "windows_env"
+        pkg_dir = env_dir / "Lib" / "site-packages" / "carboninstaller"
+        pkg_dir.mkdir(parents=True, exist_ok=True)
+        (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+        (pkg_dir / "__main__.py").write_text("", encoding="utf-8")
+        return env_dir
+
+    def fake_assemble(
+        self: MsvcProject, fmt: str = "standalone", variant: str = "release", clean: bool = False
+    ) -> Path:
+        assert variant == "release"
+        assert self.windows_data.require_admin is True
+        staging = project.build_dir / "installer_build"
+        assert (staging / "src" / "carboninstaller" / "app.py").is_file()
+        staged_toml = (staging / "pyproject.toml").read_text(encoding="utf-8")
+        assert 'kivy==2.3.2' in staged_toml
+        assert 'carbonkivy' in staged_toml
+        assert "pytest" not in staged_toml
+        exe = self.build_dir / f"{self.app_name}.exe"
+        exe.write_bytes(b"SETUP-RELEASE-EXE")
+        return exe
+
+    def fake_uninstaller(
+        self: MsvcProject, icon_path: Path | None = None, require_admin: bool = True
+    ) -> Path:
+        exe = self.build_dir / "uninstall.exe"
+        exe.write_bytes(b"UNINST-EXE")
+        return exe
+
+    monkeypatch.setattr(MsvcProject, "assemble_uninstaller", fake_uninstaller)
+    monkeypatch.setattr(MsvcProject, "install_to_embedded_env", fake_install_env)
+    monkeypatch.setattr(MsvcProject, "msvc_assemble", fake_assemble)
+
+    output = project.build_installer()
+    assert output == project.build_dir / "installer" / "release" / "MyApp-setup.exe"
+    assert output.read_bytes() == b"SETUP-RELEASE-EXE"
+    assert not (project.build_dir / "installer_build").exists()
+
+
+def test_build_installer_raises_when_carboninstaller_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.util
+
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    _write_windows_project(app_dir, name="MyApp")
+    project = MsvcProject(app_dir)
+    project.build_dir.mkdir(parents=True)
+    (project.build_dir / "payload.zip").write_bytes(b"zip")
+    (project.build_dir / "metadata.toml").write_text('[app]\nname = "MyApp"\n', encoding="utf-8")
+
+    monkeypatch.setattr(MsvcProject, "_resolve_installer_dir", lambda self, _p=None: None)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda _name: None)
+
+    with pytest.raises(MsvcProjectError, match="not installed"):
+        project.build_installer()

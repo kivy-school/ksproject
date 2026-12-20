@@ -23,8 +23,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v3
       - run: uv python install 3.13
-      - run: uv sync
-      - run: uv run pytest -m "not android and not apple" -ra
+      - run: uv sync --group dev
+      - run: uv pip install --upgrade git+https://github.com/kivy-school/ksp-bootstraps@master
+      - run: uv run --no-sync pytest -m "not android and not apple" -ra
 
   android:
     name: android (${{ matrix.os }})
@@ -70,11 +71,12 @@ jobs:
           echo "DISPLAY=:1" >> "$GITHUB_ENV"
       - run: uv python install 3.13
       - run: uv sync --group dev
+      - run: uv pip install --upgrade git+https://github.com/kivy-school/ksp-bootstraps@master
       - name: Increase JVM code cache for Gradle
         if: matrix.os == 'ubuntu-latest'
         run: |
           echo "JAVA_TOOL_OPTIONS=-XX:ReservedCodeCacheSize=512m -XX:TieredStopAtLevel=1 -Xshare:off" >> "$GITHUB_ENV"
-      - run: uv run pytest -m android -ra
+      - run: uv run --no-sync pytest -m android -ra
 
   apple:
     name: apple
@@ -87,5 +89,5 @@ jobs:
         run: sudo xcode-select --switch $(ls -d /Applications/Xcode*26*.app | sort -V | tail -1)
       - run: uv python install 3.13
       - run: uv sync --group dev
-      - run: uv run pytest -m apple -ra -s
-
+      - run: uv pip install --upgrade git+https://github.com/kivy-school/ksp-bootstraps@master
+      - run: uv run --no-sync pytest -m apple -ra -s
