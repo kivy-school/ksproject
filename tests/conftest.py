@@ -92,6 +92,7 @@ def minimal_app(tmp_path: Path) -> Path:
       uv add kivy
       ksproject init
       uv add --dev git+https://github.com/kivy-school/ksp-bootstraps@master
+      uv lock --upgrade
     """
     import subprocess
 
@@ -117,6 +118,11 @@ def minimal_app(tmp_path: Path) -> Path:
 
     subprocess.run(
         ["uv", "add", "--dev", "git+https://github.com/kivy-school/ksp-bootstraps@master"],
+        cwd=app_dir, check=True, capture_output=True, text=True,
+    )
+
+    subprocess.run(
+        ["uv", "lock", "--upgrade"],
         cwd=app_dir, check=True, capture_output=True, text=True,
     )
 
