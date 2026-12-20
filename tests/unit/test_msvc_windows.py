@@ -12,6 +12,11 @@ from ksproject_utils.msvc.msvc_project import MsvcProject, MsvcProjectError
 from ksproject_utils.pyproject_init import PyProjectInitKeys
 from ksproject_utils.pyproject_toml import KivySchoolData, PyProjectToml
 
+_KSP_BOOTSTRAPS_DEV = (
+    "[dependency-groups]\n"
+    'dev = ["ksp-bootstraps @ git+https://github.com/kivy-school/ksp-bootstraps@master"]\n\n'
+)
+
 
 def _write_windows_project(root: Path, name: str = "demo-win", extra_win: str = "") -> Path:
     keys = PyProjectInitKeys(name)
@@ -23,6 +28,7 @@ def _write_windows_project(root: Path, name: str = "demo-win", extra_win: str = 
         'authors = [{ name = "Dev" }]\n'
         'requires-python = ">=3.13"\n'
         "dependencies = []\n\n"
+        + _KSP_BOOTSTRAPS_DEV
     )
     pyproject = root / "pyproject.toml"
     pyproject.write_text(header + keys.output() + extra_win, encoding="utf-8")
@@ -152,7 +158,8 @@ def _make_fake_carbon_installer(root: Path) -> Path:
     (inst / ".venv").mkdir()
     (inst / "pyproject.toml").write_text(
         '[project]\nname = "carboninstaller"\nversion = "0.1.0"\n\n'
-        '[tool.kivy-school]\napp_name = "CarbonInstaller"\nbootstrap = "kivy"\n\n'
+        + _KSP_BOOTSTRAPS_DEV
+        + '[tool.kivy-school]\napp_name = "CarbonInstaller"\nbootstrap = "kivy"\n\n'
         '[tool.kivy-school.windows]\npython_version = "3.13.5"\n',
         encoding="utf-8",
     )
