@@ -1,11 +1,12 @@
 [project]
 name = "ksproject"
-version = "0.0.4"
+version = "0.0.5"
 description = "Compile python apps for Android and iOS."
 readme = "README.md"
 authors = [
     { name = "kivyschool" },
-    {name = "Kartavya Shukla", email = "novfensec@protonmail.com"}
+    { name = "Kartavya Shukla", email = "novfensec@protonmail.com" },
+    { name = "psychowasp", email = "psychowaspx@gmail.com" }
 ]
 urls = { "Homepage" = "https://kivy-school.github.io/ksproject" }
 requires-python = ">=3.13"
