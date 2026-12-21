@@ -425,6 +425,7 @@ class MsvcProject:
             if src.is_file():
                 shutil.copy2(src, data_dir / src.name)
 
+        meta_raw: dict = {}
         meta_installer: dict = {}
         try:
             with metadata_toml.open("rb") as f:
@@ -437,10 +438,12 @@ class MsvcProject:
 
         doc_groups = (
             (
+                "license_file",
                 str(meta_installer.get("license_file") or "LICENSE.txt"),
                 ("LICENSE.txt", "LICENSE", "LICENSE.md", "LICENSE.rst"),
             ),
             (
+                "privacy_file",
                 str(meta_installer.get("privacy_file") or ""),
                 (
                     "PRIVACY.txt",
@@ -453,6 +456,7 @@ class MsvcProject:
                 ),
             ),
             (
+                "terms_file",
                 str(meta_installer.get("terms_file") or ""),
                 (
                     "TERMS.txt",
@@ -468,7 +472,8 @@ class MsvcProject:
                 ),
             ),
         )
-        for configured_rel, defaults in doc_groups:
+        meta_updated = False
+        for meta_key, configured_rel, defaults in doc_groups:
             candidates = [configured_rel, *defaults]
             found_doc: Path | None = None
             for base in (payload_dir, self.project_path):
@@ -484,6 +489,15 @@ class MsvcProject:
                     break
             if found_doc is not None:
                 shutil.copy2(found_doc, data_dir / found_doc.name)
+                print(f"[ksproject] Bundled {found_doc.name} into installer data.")
+                if meta_raw and meta_installer.get(meta_key) != found_doc.name:
+                    meta_installer[meta_key] = found_doc.name
+                    meta_updated = True
+
+        if meta_updated:
+            meta_raw["installer"] = meta_installer
+            with (data_dir / "metadata.toml").open("w", encoding="utf-8") as f:
+                toml.dump(meta_raw, f)
 
         return data_dir
 
