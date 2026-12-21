@@ -259,8 +259,15 @@ def test_build_installer_stages_injects_and_copies_setup_exe(
         assert "Lib/site-packages/carboninstaller/data/metadata.toml" in names
         assert "Lib/site-packages/carboninstaller/data/My-App.exe" in names
         assert "Lib/site-packages/carboninstaller/data/LICENSE.txt" in names
+        assert "Lib/site-packages/carboninstaller/data/PRIVACY.md" in names
+        assert "Lib/site-packages/carboninstaller/data/TERMS" in names
         assert "Lib/site-packages/carboninstaller/data/icon.ico" in names
         assert "Lib/site-packages/carboninstaller/data/uninstall.exe" in names
+
+        staged_meta = (data_dir / "metadata.toml").read_text(encoding="utf-8")
+        assert 'license_file = "LICENSE.txt"' in staged_meta
+        assert 'privacy_file = "PRIVACY.md"' in staged_meta
+        assert 'terms_file = "TERMS"' in staged_meta
 
         exe = self.build_dir / f"{self.app_name}.exe"
         exe.write_bytes(b"SETUP-EXE")
@@ -393,3 +400,112 @@ def test_build_installer_raises_when_carboninstaller_missing(
 
     with pytest.raises(MsvcProjectError, match="not installed"):
         project.build_installer()
+
+
+def _make_embed_zip_bytes() -> bytes:
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("python.exe", b"MZ")
+        zf.writestr("python313._pth", "python313.zip\n.\n")
+    return buf.getvalue()
+
+
+def test_provision_embeddable_python_caches_and_reuses_zip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    import urllib.request
+
+    from ksproject_utils.msvc.cpython_windows import (
+        embeddable_python_cache_root,
+        provision_embeddable_python,
+    )
+
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    payload = _make_embed_zip_bytes()
+    calls: list[str] = []
+
+    def fake_urlopen(url: str):
+        calls.append(url)
+        return io.BytesIO(payload)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    build_1 = tmp_path / "build1"
+    env_1 = provision_embeddable_python(build_1, "3.13.5")
+    cached_zip = embeddable_python_cache_root() / "python-3.13.5-embed-amd64.zip"
+    assert cached_zip == fake_home / ".kivyschool" / "python-embed" / "python-3.13.5-embed-amd64.zip"
+    assert cached_zip.is_file()
+    assert len(calls) == 1
+    assert (env_1 / "python.exe").is_file()
+    assert not (env_1 / "python313._pth").exists()
+
+    # Second project / installer staging reuses the cached zip with zero network calls.
+    build_2 = tmp_path / "build2"
+    env_2 = provision_embeddable_python(build_2, "3.13.5")
+    assert len(calls) == 1
+    assert (env_2 / "python.exe").is_file()
+    assert not (env_2 / "python313._pth").exists()
+
+    # Existing populated windows_env short-circuits completely.
+    env_2_again = provision_embeddable_python(build_2, "3.13.5")
+    assert env_2_again == env_2
+    assert len(calls) == 1
+
+
+def test_provision_embeddable_python_redownloads_corrupt_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    import urllib.request
+
+    from ksproject_utils.msvc.cpython_windows import provision_embeddable_python
+
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    cached_zip = cache_dir / "python-3.13.5-embed-amd64.zip"
+    cached_zip.write_bytes(b"not a zip")
+
+    payload = _make_embed_zip_bytes()
+    calls: list[str] = []
+
+    def fake_urlopen(url: str):
+        calls.append(url)
+        return io.BytesIO(payload)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    env_dir = provision_embeddable_python(tmp_path / "build", "3.13.5", cache_dir=cache_dir)
+    assert len(calls) == 1
+    assert (env_dir / "python.exe").is_file()
+    assert cached_zip.read_bytes() == payload
+
+
+def test_provision_embeddable_python_cleans_part_file_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    import urllib.request
+
+    from ksproject_utils.msvc.cpython_windows import (
+        MsvcPythonError,
+        provision_embeddable_python,
+    )
+
+    cache_dir = tmp_path / "cache"
+    build_dir = tmp_path / "build"
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda _url: io.BytesIO(b"<html>404</html>"))
+
+    with pytest.raises(MsvcPythonError, match="not a valid zip"):
+        provision_embeddable_python(build_dir, "3.13.5", cache_dir=cache_dir)
+
+    assert not (cache_dir / "python-3.13.5-embed-amd64.zip").exists()
+    assert not (cache_dir / "python-3.13.5-embed-amd64.zip.part").exists()
+    assert not (build_dir / "windows_env").exists()
