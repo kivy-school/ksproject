@@ -226,11 +226,19 @@ def test_build_installer_stages_injects_and_copies_setup_exe(
         return env_dir
 
     def fake_assemble(
-        self: MsvcProject, fmt: str = "standalone", variant: str = "release", clean: bool = False
+        self: MsvcProject,
+        fmt: str = "standalone",
+        variant: str = "release",
+        clean: bool = False,
+        sign: bool = True,
     ) -> Path:
         assert fmt == "standalone"
         assert variant == "debug"
+        assert sign is False
         assert self.pyproject.project.name == "carboninstaller"
+        assert self.pyproject.data["project"]["version"] == "0.2.0"
+        assert self.pyproject.data["project"]["description"] == "My-App Setup"
+        assert self.pyproject.data["project"]["authors"] == [{"name": "Dev"}]
         assert self.app_name == "My-App-setup"
         assert self.windows_data.require_admin is True
 
@@ -351,9 +359,14 @@ def test_build_installer_venv_mode_outputs_to_release_dir(
         return env_dir
 
     def fake_assemble(
-        self: MsvcProject, fmt: str = "standalone", variant: str = "release", clean: bool = False
+        self: MsvcProject,
+        fmt: str = "standalone",
+        variant: str = "release",
+        clean: bool = False,
+        sign: bool = True,
     ) -> Path:
         assert variant == "release"
+        assert sign is False
         assert self.windows_data.require_admin is True
         staging = project.build_dir / "installer_build"
         assert (staging / "src" / "carboninstaller" / "app.py").is_file()
@@ -509,3 +522,139 @@ def test_provision_embeddable_python_cleans_part_file_on_failure(
     assert not (cache_dir / "python-3.13.5-embed-amd64.zip").exists()
     assert not (cache_dir / "python-3.13.5-embed-amd64.zip.part").exists()
     assert not (build_dir / "windows_env").exists()
+
+
+def test_windows_data_signing_fields_parsing() -> None:
+    w = KivySchoolData.WindowsData(
+        {
+            "publisher": "Acme Corp",
+            "sign_cert_thumbprint": "ABCDEF1234",
+            "sign_cert_file": "certs/code.pfx",
+            "sign_subject_name": "Acme Corp",
+            "sign_timestamp_url": "http://timestamp.sectigo.com",
+            "sign_password_env": "PFX_PASS",
+        }
+    )
+    assert w.publisher == "Acme Corp"
+    assert w.sign_cert_thumbprint == "ABCDEF1234"
+    assert w.sign_cert_file == Path("certs/code.pfx")
+    assert w.sign_subject_name == "Acme Corp"
+    assert w.sign_timestamp_url == "http://timestamp.sectigo.com"
+    assert w.sign_password_env == "PFX_PASS"
+
+
+def test_sign_executable_skips_when_unconfigured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_windows_project(tmp_path)
+    project = MsvcProject(tmp_path)
+    exe = tmp_path / "app.exe"
+    exe.write_bytes(b"MZ")
+    for var in (
+        "KSP_SIGN_CERT_FILE",
+        "KSP_SIGN_THUMBPRINT",
+        "KSP_SIGN_SUBJECT_NAME",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    assert project._sign_executable(exe) is False
+
+
+def test_sign_executable_invokes_signtool_with_thumbprint_and_env_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+    from types import SimpleNamespace
+
+    _write_windows_project(tmp_path, name="SignApp")
+    project = MsvcProject(tmp_path)
+    exe = tmp_path / "SignApp.exe"
+    exe.write_bytes(b"MZ")
+    fake_signtool = tmp_path / "signtool.exe"
+    fake_signtool.write_bytes(b"ST")
+
+    captured: list[list[str]] = []
+
+    def fake_run(cmd, capture_output=False, text=False):
+        captured.append(list(cmd))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setenv("KSP_SIGN_THUMBPRINT", "DEADBEEF")
+    monkeypatch.setattr(MsvcProject, "_find_signtool", lambda self: fake_signtool)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    assert project._sign_executable(exe) is True
+    assert captured == [
+        [
+            str(fake_signtool),
+            "sign",
+            "/fd",
+            "SHA256",
+            "/tr",
+            "http://timestamp.digicert.com",
+            "/td",
+            "SHA256",
+            "/d",
+            "SignApp",
+            "/sha1",
+            "DEADBEEF",
+            str(exe),
+        ]
+    ]
+
+
+def test_sign_executable_pfx_redacts_password_and_missing_signtool_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import subprocess
+    from types import SimpleNamespace
+
+    _write_windows_project(
+        tmp_path,
+        name="PfxApp",
+        extra_win='sign_cert_file = "cert.pfx"\nsign_password_env = "TEST_PFX_PW"\n',
+    )
+    (tmp_path / "cert.pfx").write_bytes(b"PFX")
+    project = MsvcProject(tmp_path)
+    exe = tmp_path / "PfxApp.exe"
+    exe.write_bytes(b"MZ")
+
+    monkeypatch.setenv("TEST_PFX_PW", "super-secret-pw")
+    monkeypatch.setattr(MsvcProject, "_find_signtool", lambda self: None)
+    with pytest.raises(MsvcProjectError, match="signtool.exe"):
+        project._sign_executable(exe)
+
+    fake_signtool = tmp_path / "signtool.exe"
+    fake_signtool.write_bytes(b"ST")
+    captured: list[list[str]] = []
+
+    def fake_run(cmd, capture_output=False, text=False):
+        captured.append(list(cmd))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(MsvcProject, "_find_signtool", lambda self: fake_signtool)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    assert project._sign_executable(exe) is True
+    assert "/p" in captured[0]
+    assert "super-secret-pw" in captured[0]
+    out = capsys.readouterr().out
+    assert "super-secret-pw" not in out
+    assert "***" in out
+
+
+def test_stamp_installer_does_not_copy_signing_keys(tmp_path: Path) -> None:
+    _write_windows_project(
+        tmp_path,
+        name="StampedApp",
+        extra_win='publisher = "Acme LLC"\nsign_cert_thumbprint = "ABCDEF"\n',
+    )
+    project = MsvcProject(tmp_path)
+    staged_toml = tmp_path / "staged.toml"
+    data = {"project": {"name": "carboninstaller"}}
+    project._stamp_installer_pyproject(staged_toml, data)
+    written = staged_toml.read_text(encoding="utf-8")
+    assert 'name = "carboninstaller"' in written
+    assert 'version = "0.2.0"' in written
+    assert 'description = "StampedApp Setup"' in written
+    assert 'publisher = "Acme LLC"' in written
+    assert "sign_cert_thumbprint" not in written

@@ -135,6 +135,9 @@ byte_compile_python = true
 # include_tkinter = false
 # require_admin = true
 # installer_path = "path/to/CarbonInstaller"
+# publisher = "Your Company Name"
+# sign_cert_thumbprint = "SHA1THUMBPRINT" # Or set KSP_SIGN_THUMBPRINT / KSP_SIGN_CERT_FILE / KSP_SIGN_SUBJECT_NAME
+# sign_timestamp_url = "http://timestamp.digicert.com"
 # pre_build = "path/to/window_prebuild.py"
 # post_build = "path/to/windows_postbuild.py"
 """
