@@ -357,6 +357,12 @@ google-services.json
 # KEYALIAS=""
 # STOREPASS=""
 # KEYPASS="defaults_to_storepass"
+
+# Windows code signing (Authenticode)
+# KSP_SIGN_THUMBPRINT=""
+# KSP_SIGN_CERT_FILE=""
+# KSP_SIGN_SUBJECT_NAME=""
+# KSP_SIGN_TIMESTAMP_URL="http://timestamp.digicert.com"
 """
 
         # --- File Assignment Map ---

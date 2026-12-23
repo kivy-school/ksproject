@@ -178,8 +178,123 @@ class MsvcProject:
             )
         return vcvars
 
+    def _app_metadata(self) -> tuple[str, str, str]:
+        """Return ``(version, publisher, description)`` for VERSIONINFO resources."""
+        project_data = getattr(self.pyproject, "data", {}).get("project", {})
+        version = str(project_data.get("version") or "1.0.0")
+        authors = project_data.get("authors") or []
+        author_name = (
+            str(authors[0].get("name", ""))
+            if authors and isinstance(authors[0], dict)
+            else ""
+        )
+        publisher = str(self.windows_data.publisher or author_name)
+        description = str(project_data.get("description") or self.app_name)
+        return version, publisher, description
+
+    def _find_signtool(self) -> Path | None:
+        """Locate Windows SDK ``signtool.exe`` on PATH or under Windows Kits."""
+        found = shutil.which("signtool.exe") or shutil.which("signtool")
+        if found:
+            return Path(found)
+        for env_var in ("ProgramFiles(x86)", "ProgramFiles"):
+            root = os.environ.get(env_var)
+            if not root:
+                continue
+            kits_bin = Path(root) / "Windows Kits" / "10" / "bin"
+            if not kits_bin.is_dir():
+                continue
+            candidates = sorted(
+                kits_bin.glob("*/x64/signtool.exe"),
+                reverse=True,
+            )
+            if candidates:
+                return candidates[0]
+        return None
+
+    def _sign_executable(self, exe_path: Path) -> bool:
+        """Sign ``exe_path`` with Authenticode via ``signtool.exe`` if configured.
+
+        Checks ``[tool.kivy-school.windows]`` signing keys first, then falls back
+        to ``KSP_SIGN_CERT_FILE`` / ``KSP_SIGN_THUMBPRINT`` / ``KSP_SIGN_SUBJECT_NAME``.
+        Returns ``True`` if signed, ``False`` if signing is not configured.
+        """
+        cert_file: Path | None = self.windows_data.sign_cert_file
+        thumbprint: str | None = self.windows_data.sign_cert_thumbprint
+        subject_name: str | None = self.windows_data.sign_subject_name
+
+        if not (cert_file or thumbprint or subject_name):
+            env_cert = os.environ.get("KSP_SIGN_CERT_FILE")
+            cert_file = Path(env_cert) if env_cert else None
+            thumbprint = os.environ.get("KSP_SIGN_THUMBPRINT") or None
+            subject_name = os.environ.get("KSP_SIGN_SUBJECT_NAME") or None
+
+        if not (cert_file or thumbprint or subject_name):
+            return False
+
+        signtool = self._find_signtool()
+        if signtool is None:
+            raise MsvcProjectError(
+                "Code signing is configured, but signtool.exe was not found. "
+                "Install the Windows 10/11 SDK or add signtool.exe to PATH."
+            )
+
+        timestamp_url = (
+            os.environ.get("KSP_SIGN_TIMESTAMP_URL")
+            or self.windows_data.sign_timestamp_url
+            or "http://timestamp.digicert.com"
+        )
+        cmd = [
+            str(signtool),
+            "sign",
+            "/fd",
+            "SHA256",
+            "/tr",
+            timestamp_url,
+            "/td",
+            "SHA256",
+            "/d",
+            self.app_name,
+        ]
+        log_cmd = list(cmd)
+
+        if cert_file is not None:
+            resolved_cert = (
+                cert_file if cert_file.is_absolute() else self.project_path / cert_file
+            )
+            if not resolved_cert.is_file():
+                raise MsvcProjectError(f"Signing certificate not found: {resolved_cert}")
+            cmd.extend(["/f", str(resolved_cert)])
+            log_cmd.extend(["/f", str(resolved_cert)])
+            pw_env = self.windows_data.sign_password_env
+            if pw_env and os.environ.get(pw_env):
+                cmd.extend(["/p", os.environ[pw_env]])
+                log_cmd.extend(["/p", "***"])
+        elif thumbprint:
+            cmd.extend(["/sha1", thumbprint])
+            log_cmd.extend(["/sha1", thumbprint])
+        elif subject_name:
+            cmd.extend(["/n", subject_name])
+            log_cmd.extend(["/n", subject_name])
+
+        cmd.append(str(exe_path))
+        log_cmd.append(str(exe_path))
+
+        print(f"[ksproject] Signing {exe_path.name}: {' '.join(log_cmd)}")
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout).strip()
+            raise MsvcProjectError(
+                f"signtool failed for {exe_path.name} (exit {result.returncode}): {detail}"
+            )
+        return True
+
     def msvc_assemble(
-        self, fmt: str = "standalone", variant: str = "release", clean: bool = False
+        self,
+        fmt: str = "standalone",
+        variant: str = "release",
+        clean: bool = False,
+        sign: bool = True,
     ) -> Path:
         """Locates the local Visual Studio compiler, grabs host Python headers, and links the executable."""
         import sysconfig
@@ -234,6 +349,9 @@ class MsvcProject:
         exe_path = self.build_dir / output_exe
         if not exe_path.exists():
             raise MsvcProjectError(f"Expected executable not found at {exe_path}")
+
+        if sign:
+            self._sign_executable(exe_path)
 
         elapsed_seconds = time.time() - start_time
         mins, secs = divmod(elapsed_seconds, 60)
@@ -295,6 +413,13 @@ class MsvcProject:
 
     def _stamp_installer_pyproject(self, pyproject_path: Path, data: dict) -> None:
         """Apply user app metadata onto the staged CarbonInstaller pyproject.toml."""
+        version, publisher, _description = self._app_metadata()
+        proj_cfg = data.setdefault("project", {})
+        proj_cfg["version"] = version
+        proj_cfg["description"] = f"{self.app_name} Setup"
+        if publisher:
+            proj_cfg["authors"] = [{"name": publisher}]
+
         ks_cfg = data.setdefault("tool", {}).setdefault("kivy-school", {})
         ks_cfg["app_name"] = f"{self.app_name}-setup"
         ks_cfg.setdefault("bootstrap", "kivy")
@@ -303,6 +428,8 @@ class MsvcProject:
         win_cfg["python_version"] = self.delegate.py_version
         win_cfg["require_admin"] = True
         win_cfg["byte_compile_python"] = bool(self.windows_data.byte_compile_python)
+        if publisher:
+            win_cfg["publisher"] = publisher
 
         icon_ico = self.build_dir / "icon.ico"
         if icon_ico.is_file():
@@ -513,12 +640,24 @@ class MsvcProject:
             shutil.rmtree(uninst_dir)
         uninst_dir.mkdir(parents=True, exist_ok=True)
 
+        version, publisher, _description = self._app_metadata()
+        uninst_version_info = {
+            "company_name": publisher,
+            "file_description": f"{self.app_name} Uninstaller",
+            "file_version": version,
+            "internal_name": "uninstall",
+            "legal_copyright": f"Copyright (c) {publisher}" if publisher else "",
+            "original_filename": "uninstall.exe",
+            "product_name": self.app_name,
+            "product_version": version,
+        }
         MsvcBuildFiles.write_uninstall_c(uninst_dir, self.app_name)
         MsvcBuildFiles.write_resources_rc(
             uninst_dir,
             payload_path=None,
             icon_path=icon_path,
             require_admin=require_admin,
+            version_info=uninst_version_info,
         )
 
         manifest_flag = (
@@ -546,6 +685,7 @@ class MsvcProject:
         output = self.build_dir / "uninstall.exe"
         shutil.copy2(built, output)
         shutil.rmtree(uninst_dir, ignore_errors=True)
+        self._sign_executable(output)
         return output
 
     def build_installer(
@@ -584,13 +724,14 @@ class MsvcProject:
         self._inject_installer_payload(installer_project, self.build_dir)
         installer_project.generate(fmt="standalone", variant=variant)
         built_exe = installer_project.msvc_assemble(
-            fmt="standalone", variant=variant, clean=clean
+            fmt="standalone", variant=variant, clean=clean, sign=False
         )
 
         output_dir = self.build_dir / "installer" / variant
         output_dir.mkdir(parents=True, exist_ok=True)
         output_exe = output_dir / built_exe.name
         shutil.copy2(built_exe, output_exe)
+        self._sign_executable(output_exe)
         shutil.rmtree(staging_dir, ignore_errors=True)
         return output_exe
 

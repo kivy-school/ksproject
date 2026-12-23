@@ -94,6 +94,12 @@ class KivySchoolData:
         byte_compile_python: bool
         include_tkinter: bool
         installer_path: Path | None
+        publisher: str | None
+        sign_cert_thumbprint: str | None
+        sign_cert_file: Path | None
+        sign_subject_name: str | None
+        sign_timestamp_url: str
+        sign_password_env: str | None
 
         def __init__(self, data: dict):
             self.icon = data.get("icon")
@@ -104,6 +110,16 @@ class KivySchoolData:
             self.installer_path = (
                 Path(data["installer_path"]) if data.get("installer_path") else None
             )
+            self.publisher = data.get("publisher")
+            self.sign_cert_thumbprint = data.get("sign_cert_thumbprint")
+            self.sign_cert_file = (
+                Path(data["sign_cert_file"]) if data.get("sign_cert_file") else None
+            )
+            self.sign_subject_name = data.get("sign_subject_name")
+            self.sign_timestamp_url = str(
+                data.get("sign_timestamp_url") or "http://timestamp.digicert.com"
+            )
+            self.sign_password_env = data.get("sign_password_env")
 
             raw_includes = data.get("include_files", [])
             self.include_files = []
